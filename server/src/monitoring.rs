@@ -49,6 +49,7 @@ pub const OUTPUT_DRIVER_FAILURES: &str = "openwec_output_driver_failures_total";
 pub const OUTPUT_DRIVER: &str = "driver";
 pub const OUTPUT_FORMAT_FAILURES: &str = "openwec_output_format_failures_total";
 pub const OUTPUT_FORMAT: &str = "format";
+pub const OUTPUT_OTLP_REJECTED_RECORDS: &str = "openwec_output_otlp_rejected_records_total";
 
 // machines metrics
 
@@ -132,6 +133,11 @@ pub fn init(db: &Db, subscriptions: Subscriptions, settings: &Monitoring) -> Res
     );
 
     // output
+    describe_counter!(
+        OUTPUT_OTLP_REJECTED_RECORDS,
+        Unit::Count,
+        "The total number of records OTLP receivers rejected in otherwise successful responses"
+    );
     describe_counter!(
         OUTPUT_DRIVER_FAILURES,
         Unit::Count,

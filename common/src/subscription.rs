@@ -107,7 +107,11 @@ impl TcpConfiguration {
             match (&tls_certificate, &tls_key) {
                 (Some(_), Some(_)) => (),
                 (None, None) => (),
-                (cert, key) => bail!("tls_certificate and tls_key must both be defined, found tls_certificate={:?} and tls_key={:?}", cert, key)
+                (cert, key) => bail!(
+                    "tls_certificate and tls_key must both be defined, found tls_certificate={:?} and tls_key={:?}",
+                    cert,
+                    key
+                ),
             }
         }
 
@@ -143,6 +147,148 @@ impl TcpConfiguration {
 
     pub fn tls_key(&self) -> Option<&String> {
         self.tls_key.as_ref()
+    }
+}
+
+pub const DEFAULT_OTLP_TIMEOUT_SECS: u64 = 30;
+pub const DEFAULT_OTLP_GZIP: bool = true;
+// Fits ingest limits of 16 MiB per request even when gzip is off.
+pub const DEFAULT_OTLP_MAX_BATCH_BYTES: u64 = 16 * 1024 * 1024;
+pub const DEFAULT_OTLP_MAX_BATCH_DELAY_MS: u64 = 1_000;
+pub const DEFAULT_OTLP_MAX_CONCURRENT_REQUESTS: u32 = 4;
+
+/// How the events of all clients of a subscription are gathered into requests.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct OtlpBatching {
+    // Uncompressed request size at which a batch is sent at once
+    max_bytes: u64,
+    // How long the first events of a batch wait for others to join them
+    max_delay_ms: u64,
+    max_concurrent_requests: u32,
+}
+
+impl OtlpBatching {
+    pub fn new(max_bytes: u64, max_delay_ms: u64, max_concurrent_requests: u32) -> Result<Self> {
+        if max_bytes == 0 {
+            bail!("max_batch_bytes must be greater than 0");
+        }
+        if max_concurrent_requests == 0 {
+            bail!("max_concurrent_requests must be greater than 0");
+        }
+        Ok(Self {
+            max_bytes,
+            max_delay_ms,
+            max_concurrent_requests,
+        })
+    }
+
+    pub fn max_bytes(&self) -> u64 {
+        self.max_bytes
+    }
+
+    pub fn max_delay_ms(&self) -> u64 {
+        self.max_delay_ms
+    }
+
+    pub fn max_concurrent_requests(&self) -> u32 {
+        self.max_concurrent_requests
+    }
+}
+
+impl Default for OtlpBatching {
+    fn default() -> Self {
+        Self {
+            max_bytes: DEFAULT_OTLP_MAX_BATCH_BYTES,
+            max_delay_ms: DEFAULT_OTLP_MAX_BATCH_DELAY_MS,
+            max_concurrent_requests: DEFAULT_OTLP_MAX_CONCURRENT_REQUESTS,
+        }
+    }
+}
+
+/// Sends events as OTLP logs over HTTP (OTLP/HTTP with JSON encoding).
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct OtlpConfiguration {
+    // Full URL of the logs endpoint, usually ending in "/v1/logs"
+    url: String,
+    // Added to every request, e.g. "Authorization"
+    headers: HashMap<String, String>,
+    timeout_secs: u64,
+    gzip: bool,
+    // Additional PEM files trusted on top of the system's certificate authorities
+    tls_certificate_authorities: Vec<String>,
+    batching: OtlpBatching,
+}
+
+impl OtlpConfiguration {
+    pub fn new(
+        url: String,
+        headers: HashMap<String, String>,
+        timeout_secs: u64,
+        gzip: bool,
+        tls_certificate_authorities: Vec<String>,
+        batching: OtlpBatching,
+    ) -> Result<Self> {
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            bail!("url must start with http:// or https://, found {}", url);
+        }
+        if timeout_secs == 0 {
+            bail!("timeout_secs must be greater than 0");
+        }
+        if headers.keys().any(|name| name.is_empty()) {
+            bail!("header names must not be empty");
+        }
+        Ok(Self {
+            url,
+            headers,
+            timeout_secs,
+            gzip,
+            tls_certificate_authorities,
+            batching,
+        })
+    }
+
+    pub fn batching(&self) -> &OtlpBatching {
+        &self.batching
+    }
+
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    pub fn headers(&self) -> &HashMap<String, String> {
+        &self.headers
+    }
+
+    pub fn timeout_secs(&self) -> u64 {
+        self.timeout_secs
+    }
+
+    pub fn gzip(&self) -> bool {
+        self.gzip
+    }
+
+    pub fn tls_certificate_authorities(&self) -> &[String] {
+        &self.tls_certificate_authorities
+    }
+}
+
+// Header values usually hold credentials, and outputs are logged with their
+// configuration, so only header names are shown.
+impl std::fmt::Debug for OtlpConfiguration {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut header_names: Vec<&String> = self.headers.keys().collect();
+        header_names.sort();
+        f.debug_struct("OtlpConfiguration")
+            .field("url", &self.url)
+            .field("header_names", &header_names)
+            .field("timeout_secs", &self.timeout_secs)
+            .field("gzip", &self.gzip)
+            .field(
+                "tls_certificate_authorities",
+                &self.tls_certificate_authorities,
+            )
+            .field("batching", &self.batching)
+            .finish()
     }
 }
 
@@ -184,6 +330,7 @@ pub enum SubscriptionOutputDriver {
     Tcp(TcpConfiguration),
     Redis(RedisConfiguration),
     UnixDatagram(UnixDatagramConfiguration),
+    Otlp(OtlpConfiguration),
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
@@ -252,6 +399,7 @@ pub enum SubscriptionOutputFormat {
     Raw,
     RawJson,
     Nxlog,
+    Otlp,
 }
 
 impl SubscriptionOutputFormat {
@@ -263,6 +411,7 @@ impl SubscriptionOutputFormat {
             SubscriptionOutputFormat::RawJson => false,
             SubscriptionOutputFormat::Json => true,
             SubscriptionOutputFormat::Nxlog => true,
+            SubscriptionOutputFormat::Otlp => true,
         }
     }
 }

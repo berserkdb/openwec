@@ -127,6 +127,53 @@ impl From<UnixDatagramConfiguration> for crate::subscription::UnixDatagramConfig
 }
 
 #[derive(Debug, Clone, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct OtlpConfiguration {
+    pub url: String,
+    #[serde(default)]
+    pub headers: HashMap<String, String>,
+    pub timeout_secs: Option<u64>,
+    pub gzip: Option<bool>,
+    // Accept String or Vec<String>
+    pub tls_certificate_authorities: Option<StringOrVecString>,
+    pub max_batch_bytes: Option<u64>,
+    pub max_batch_delay_ms: Option<u64>,
+    pub max_concurrent_requests: Option<u32>,
+}
+
+impl TryFrom<OtlpConfiguration> for crate::subscription::OtlpConfiguration {
+    type Error = anyhow::Error;
+
+    fn try_from(value: OtlpConfiguration) -> std::result::Result<Self, Self::Error> {
+        crate::subscription::OtlpConfiguration::new(
+            value.url.clone(),
+            value.headers.clone(),
+            value
+                .timeout_secs
+                .unwrap_or(crate::subscription::DEFAULT_OTLP_TIMEOUT_SECS),
+            value.gzip.unwrap_or(crate::subscription::DEFAULT_OTLP_GZIP),
+            match &value.tls_certificate_authorities {
+                Some(StringOrVecString::String(s)) => Vec::from([s.clone()]),
+                Some(StringOrVecString::Vec(v)) => v.clone(),
+                _ => Vec::new(),
+            },
+            crate::subscription::OtlpBatching::new(
+                value
+                    .max_batch_bytes
+                    .unwrap_or(crate::subscription::DEFAULT_OTLP_MAX_BATCH_BYTES),
+                value
+                    .max_batch_delay_ms
+                    .unwrap_or(crate::subscription::DEFAULT_OTLP_MAX_BATCH_DELAY_MS),
+                value
+                    .max_concurrent_requests
+                    .unwrap_or(crate::subscription::DEFAULT_OTLP_MAX_CONCURRENT_REQUESTS),
+            )?,
+        )
+        .with_context(|| format!("Loading OTLP output with url {}", value.url))
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Eq, PartialEq)]
 #[serde(tag = "driver", content = "config")]
 enum SubscriptionOutputDriver {
     Files(FilesConfiguration),
@@ -134,6 +181,7 @@ enum SubscriptionOutputDriver {
     Tcp(TcpConfiguration),
     Redis(RedisConfiguration),
     UnixDatagram(UnixDatagramConfiguration),
+    Otlp(OtlpConfiguration),
 }
 
 impl TryFrom<SubscriptionOutputDriver> for crate::subscription::SubscriptionOutputDriver {
@@ -155,6 +203,9 @@ impl TryFrom<SubscriptionOutputDriver> for crate::subscription::SubscriptionOutp
             }
             SubscriptionOutputDriver::UnixDatagram(config) => {
                 crate::subscription::SubscriptionOutputDriver::UnixDatagram(config.into())
+            }
+            SubscriptionOutputDriver::Otlp(config) => {
+                crate::subscription::SubscriptionOutputDriver::Otlp(config.try_into()?)
             }
         })
     }
@@ -187,6 +238,7 @@ enum SubscriptionOutputFormat {
     Raw,
     RawJson,
     Nxlog,
+    Otlp,
 }
 
 impl From<SubscriptionOutputFormat> for crate::subscription::SubscriptionOutputFormat {
@@ -198,6 +250,7 @@ impl From<SubscriptionOutputFormat> for crate::subscription::SubscriptionOutputF
                 crate::subscription::SubscriptionOutputFormat::RawJson
             }
             SubscriptionOutputFormat::Nxlog => crate::subscription::SubscriptionOutputFormat::Nxlog,
+            SubscriptionOutputFormat::Otlp => crate::subscription::SubscriptionOutputFormat::Otlp,
         }
     }
 }
@@ -552,6 +605,22 @@ enabled = true
 
 [outputs.config]
 path = "/whatever/you/{ip}/want/{client}/{ip:2}/{node}/end"
+
+## OTLP output, with timeout_secs and gzip left to their defaults
+[[outputs]]
+driver = "Otlp"
+format = "Otlp"
+enabled = true
+
+[outputs.config]
+url = "https://collector.windomain.local:4318/v1/logs"
+tls_certificate_authorities = "/etc/openwec/collector-ca.pem"
+max_batch_bytes = 4194304
+max_batch_delay_ms = 500
+max_concurrent_requests = 2
+
+[outputs.config.headers]
+Authorization = "Bearer my-token"
     "#;
 
     #[test]
@@ -682,6 +751,23 @@ path = "/whatever/you/{ip}/want/{client}/{ip:2}/{node}/end"
                     crate::subscription::FilesConfiguration::new(
                         "/whatever/you/{ip}/want/{client}/{ip:2}/{node}/end".to_string(),
                     ),
+                ),
+                true,
+            ),
+            crate::subscription::SubscriptionOutput::new(
+                crate::subscription::SubscriptionOutputFormat::Otlp,
+                crate::subscription::SubscriptionOutputDriver::Otlp(
+                    crate::subscription::OtlpConfiguration::new(
+                        "https://collector.windomain.local:4318/v1/logs".to_string(),
+                        HashMap::from([(
+                            "Authorization".to_string(),
+                            "Bearer my-token".to_string(),
+                        )]),
+                        crate::subscription::DEFAULT_OTLP_TIMEOUT_SECS,
+                        crate::subscription::DEFAULT_OTLP_GZIP,
+                        vec!["/etc/openwec/collector-ca.pem".to_string()],
+                        crate::subscription::OtlpBatching::new(4_194_304, 500, 2)?,
+                    )?,
                 ),
                 true,
             ),

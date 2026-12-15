@@ -196,6 +196,42 @@ $ openwec subscriptions edit <subscription> outputs add --format <format> unixda
 $ openwec subscriptions edit <subscription> outputs add --format <format> redis <redis server> <list>
 ```
 
+### OTLP
+
+The OTLP driver sends events as OpenTelemetry logs to an OTLP/HTTP receiver, such as an OpenTelemetry Collector or any backend that accepts OTLP. Requests are `POST`s with `Content-Type: application/json`, gzip compressed by default.
+
+The events of all clients of a subscription are gathered into as few requests as possible, each client's events under their own resource. A batch is sent when its uncompressed size reaches `max_batch_bytes`, or `max_batch_delay_ms` after its first events arrived. Events that would take a batch past `max_batch_bytes` start the next one; a single client's events larger than that are sent alone. At most `max_concurrent_requests` requests are in flight; while they are, events keep gathering into the next batches.
+
+The OTLP driver only works with the `Otlp` format (see [Formats](formats.md)).
+
+A client's events count as written only when the receiver answers the request they went in with a 2xx status. Any other status, a connection error or a timeout fails the output for every client in that request: their events are not acknowledged and they send them again later. Clients wait for that answer, so `max_batch_delay_ms` adds to the time each of them waits. Choose a receiver that answers 2xx only once it has stored the events if you need them not to be lost. Records that a receiver rejects in an otherwise successful answer (`partialSuccess`) are logged and counted in `openwec_output_otlp_rejected_records_total`, but not sent again.
+
+You must provide:
+- `url`: the full URL of the receiver's logs endpoint, usually ending in `/v1/logs`.
+
+Optional parameters:
+- `headers` (defaults to none): headers added to every request, e.g. `Authorization`. Values are not written to logs, but they are stored in OpenWEC's database like the rest of the subscription. `Content-Type` and `Content-Encoding` cannot be set.
+- `timeout_secs` (defaults to 30): how long to wait for the receiver's answer.
+- `gzip` (defaults to true): compress requests with gzip.
+- `tls_certificate_authorities` (defaults to none): PEM files with certificate authorities to trust in addition to the system's.
+- `max_batch_bytes` (defaults to 16777216, 16 MiB): the uncompressed request size at which a batch is sent.
+- `max_batch_delay_ms` (defaults to 1000): how many milliseconds the first events of a batch wait for others to join them. 0 sends what has already arrived without waiting.
+- `max_concurrent_requests` (defaults to 4): requests in flight at once.
+
+#### Configuration
+
+```toml
+[[outputs]]
+driver = "Otlp"
+format = "Otlp"
+
+[outputs.config]
+url = "https://collector.example.com:4318/v1/logs" # To replace
+
+[outputs.config.headers]
+Authorization = "Bearer <token>" # To replace, or remove
+```
+
 ## Commands (deprecated)
 
 > [!WARNING]

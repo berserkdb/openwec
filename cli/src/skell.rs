@@ -155,8 +155,8 @@ fn get_outputs() -> String {
 #
 
 # For each output, you must configure a driver and a format.
-# The format can be one of: "Raw", "RawJson", "Json", "Nxlog"
-# The driver can be one of: "Files", "Kafka", "Tcp", "Redis", "UnixDatagram"
+# The format can be one of: "Raw", "RawJson", "Json", "Nxlog", "Otlp"
+# The driver can be one of: "Files", "Kafka", "Tcp", "Redis", "UnixDatagram", "Otlp"
 
 # Configure a Files output
 # [[outputs]]
@@ -222,6 +222,27 @@ fn get_outputs() -> String {
 # UnixDatagram driver has the following parameters:
 # - path (required): Path of the Unix socket to send events to
 # config = { path = "/tmp/openwec.socket" }
+
+
+# Configure an OTLP output (OpenTelemetry logs over HTTP)
+# [[outputs]]
+# driver = "Otlp"
+# format = "Otlp"
+
+# Otlp driver only works with the "Otlp" format and has the following parameters:
+# - url (required): full URL of the receiver's logs endpoint, usually ending in "/v1/logs"
+# - headers (optional, defaults to none): headers added to every request, e.g. "Authorization"
+# - timeout_secs (optional, defaults to 30): how long to wait for the receiver's answer.
+#       Events are sent again later unless the receiver answers 2xx in time.
+# - gzip (optional, defaults to true): compress requests with gzip
+# - tls_certificate_authorities (optional, defaults to undefined): PEM files with certificate
+#       authorities to trust in addition to the system's
+# - max_batch_bytes (optional, defaults to 16777216): uncompressed request size at which
+#       the events of all clients gathered so far are sent
+# - max_batch_delay_ms (optional, defaults to 1000): how many milliseconds the first events of a batch
+#       wait for others to join them
+# - max_concurrent_requests (optional, defaults to 4): requests in flight at once
+# config = { url = "http://localhost:4318/v1/logs", headers = { Authorization = "Bearer <token>" } }
 "#
     .to_string()
 }

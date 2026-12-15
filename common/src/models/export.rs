@@ -476,28 +476,6 @@ pub mod v2 {
         }
     }
 
-    impl From<crate::subscription::SubscriptionOutputDriver> for SubscriptionOutputDriver {
-        fn from(value: crate::subscription::SubscriptionOutputDriver) -> Self {
-            match value {
-                crate::subscription::SubscriptionOutputDriver::Files(config) => {
-                    SubscriptionOutputDriver::Files(config.into())
-                }
-                crate::subscription::SubscriptionOutputDriver::Kafka(config) => {
-                    SubscriptionOutputDriver::Kafka(config.into())
-                }
-                crate::subscription::SubscriptionOutputDriver::Tcp(config) => {
-                    SubscriptionOutputDriver::Tcp(config.into())
-                }
-                crate::subscription::SubscriptionOutputDriver::Redis(config) => {
-                    SubscriptionOutputDriver::Redis(config.into())
-                }
-                crate::subscription::SubscriptionOutputDriver::UnixDatagram(config) => {
-                    SubscriptionOutputDriver::UnixDatagram(config.into())
-                }
-            }
-        }
-    }
-
     #[derive(Debug, Clone, Eq, PartialEq, Deserialize, Serialize)]
     pub(super) enum SubscriptionOutputFormat {
         Json,
@@ -523,23 +501,6 @@ pub mod v2 {
         }
     }
 
-    impl From<crate::subscription::SubscriptionOutputFormat> for SubscriptionOutputFormat {
-        fn from(value: crate::subscription::SubscriptionOutputFormat) -> Self {
-            match value {
-                crate::subscription::SubscriptionOutputFormat::Json => {
-                    SubscriptionOutputFormat::Json
-                }
-                crate::subscription::SubscriptionOutputFormat::Raw => SubscriptionOutputFormat::Raw,
-                crate::subscription::SubscriptionOutputFormat::RawJson => {
-                    SubscriptionOutputFormat::RawJson
-                }
-                crate::subscription::SubscriptionOutputFormat::Nxlog => {
-                    SubscriptionOutputFormat::Nxlog
-                }
-            }
-        }
-    }
-
     #[derive(Deserialize, Debug, Clone, Eq, PartialEq, Serialize)]
     pub(super) struct SubscriptionOutput {
         pub format: SubscriptionOutputFormat,
@@ -556,16 +517,6 @@ pub mod v2 {
                 value.driver.try_into()?,
                 value.enabled,
             ))
-        }
-    }
-
-    impl From<crate::subscription::SubscriptionOutput> for SubscriptionOutput {
-        fn from(value: crate::subscription::SubscriptionOutput) -> Self {
-            Self {
-                format: value.format().clone().into(),
-                driver: value.driver().clone().into(),
-                enabled: value.enabled(),
-            }
         }
     }
 
@@ -696,33 +647,6 @@ pub mod v2 {
         }
     }
 
-    impl From<crate::subscription::SubscriptionData> for SubscriptionData {
-        fn from(value: crate::subscription::SubscriptionData) -> Self {
-            // Note: internal version is not exported nor set
-            Self {
-                uuid: value.uuid().0,
-                name: value.name().to_string(),
-                uri: value.uri().cloned(),
-                revision: value.revision().cloned(),
-                query: value.query().to_string(),
-                heartbeat_interval: value.heartbeat_interval(),
-                connection_retry_count: value.connection_retry_count(),
-                connection_retry_interval: value.connection_retry_interval(),
-                max_time: value.max_time(),
-                max_elements: value.max_elements(),
-                max_envelope_size: value.max_envelope_size(),
-                enabled: value.enabled(),
-                read_existing_events: value.read_existing_events(),
-                content_format: value.content_format().to_owned().into(),
-                ignore_channel_error: value.ignore_channel_error(),
-                locale: value.locale().cloned(),
-                data_locale: value.data_locale().cloned(),
-                filter: value.client_filter().cloned().into(),
-                outputs: value.outputs().iter().map(|o| o.clone().into()).collect(),
-            }
-        }
-    }
-
     #[derive(Debug, PartialEq, Clone, Eq, Deserialize, Serialize)]
     pub(super) struct Subscriptions {
         pub subscriptions: Vec<SubscriptionData>,
@@ -738,14 +662,6 @@ pub mod v2 {
                 .map(|s| s.clone().try_into())
                 .collect();
             subscriptions
-        }
-    }
-
-    impl From<&[crate::subscription::SubscriptionData]> for Subscriptions {
-        fn from(value: &[crate::subscription::SubscriptionData]) -> Self {
-            Self {
-                subscriptions: value.iter().map(|s| s.clone().into()).collect(),
-            }
         }
     }
 }
@@ -880,12 +796,63 @@ pub mod v3 {
     }
 
     #[derive(Debug, Clone, Deserialize, Eq, PartialEq, Serialize)]
+    pub(super) struct OtlpConfiguration {
+        pub url: String,
+        #[serde(default)]
+        pub headers: HashMap<String, String>,
+        pub timeout_secs: u64,
+        pub gzip: bool,
+        #[serde(default)]
+        pub tls_certificate_authorities: Vec<String>,
+        pub max_batch_bytes: u64,
+        pub max_batch_delay_ms: u64,
+        pub max_concurrent_requests: u32,
+    }
+
+    impl TryFrom<OtlpConfiguration> for crate::subscription::OtlpConfiguration {
+        type Error = anyhow::Error;
+
+        fn try_from(value: OtlpConfiguration) -> Result<Self, Self::Error> {
+            crate::subscription::OtlpConfiguration::new(
+                value.url,
+                value.headers,
+                value.timeout_secs,
+                value.gzip,
+                value.tls_certificate_authorities,
+                crate::subscription::OtlpBatching::new(
+                    value.max_batch_bytes,
+                    value.max_batch_delay_ms,
+                    value.max_concurrent_requests,
+                )?,
+            )
+        }
+    }
+
+    impl From<crate::subscription::OtlpConfiguration> for OtlpConfiguration {
+        fn from(value: crate::subscription::OtlpConfiguration) -> Self {
+            Self {
+                url: value.url().to_string(),
+                headers: value.headers().clone(),
+                timeout_secs: value.timeout_secs(),
+                gzip: value.gzip(),
+                tls_certificate_authorities: value.tls_certificate_authorities().to_owned(),
+                max_batch_bytes: value.batching().max_bytes(),
+                max_batch_delay_ms: value.batching().max_delay_ms(),
+                max_concurrent_requests: value.batching().max_concurrent_requests(),
+            }
+        }
+    }
+
+    // Adding a variant keeps every existing v3 export importable, so it does
+    // not need a new schema version.
+    #[derive(Debug, Clone, Deserialize, Eq, PartialEq, Serialize)]
     pub(super) enum SubscriptionOutputDriver {
         Files(FilesConfiguration),
         Kafka(KafkaConfiguration),
         Tcp(TcpConfiguration),
         Redis(RedisConfiguration),
         UnixDatagram(UnixDatagramConfiguration),
+        Otlp(OtlpConfiguration),
     }
 
     impl TryFrom<SubscriptionOutputDriver> for crate::subscription::SubscriptionOutputDriver {
@@ -907,6 +874,9 @@ pub mod v3 {
                 }
                 SubscriptionOutputDriver::UnixDatagram(config) => {
                     crate::subscription::SubscriptionOutputDriver::UnixDatagram(config.into())
+                }
+                SubscriptionOutputDriver::Otlp(config) => {
+                    crate::subscription::SubscriptionOutputDriver::Otlp(config.try_into()?)
                 }
             })
         }
@@ -930,6 +900,9 @@ pub mod v3 {
                 crate::subscription::SubscriptionOutputDriver::UnixDatagram(config) => {
                     SubscriptionOutputDriver::UnixDatagram(config.into())
                 }
+                crate::subscription::SubscriptionOutputDriver::Otlp(config) => {
+                    SubscriptionOutputDriver::Otlp(config.into())
+                }
             }
         }
     }
@@ -940,6 +913,7 @@ pub mod v3 {
         Raw,
         RawJson,
         Nxlog,
+        Otlp,
     }
 
     impl From<SubscriptionOutputFormat> for crate::subscription::SubscriptionOutputFormat {
@@ -954,6 +928,9 @@ pub mod v3 {
                 }
                 SubscriptionOutputFormat::Nxlog => {
                     crate::subscription::SubscriptionOutputFormat::Nxlog
+                }
+                SubscriptionOutputFormat::Otlp => {
+                    crate::subscription::SubscriptionOutputFormat::Otlp
                 }
             }
         }
@@ -971,6 +948,9 @@ pub mod v3 {
                 }
                 crate::subscription::SubscriptionOutputFormat::Nxlog => {
                     SubscriptionOutputFormat::Nxlog
+                }
+                crate::subscription::SubscriptionOutputFormat::Otlp => {
+                    SubscriptionOutputFormat::Otlp
                 }
             }
         }
@@ -1264,7 +1244,7 @@ pub mod v3 {
 #[cfg(test)]
 mod tests {
     use anyhow::Result;
-    use std::collections::HashSet;
+    use std::collections::{HashMap, HashSet};
 
     use super::{parse, serialize};
 
@@ -1294,20 +1274,39 @@ mod tests {
                 crate::subscription::ClientFilterFlags::empty(),
                 targets,
             )?))
-            .set_outputs(vec![crate::subscription::SubscriptionOutput::new(
-                crate::subscription::SubscriptionOutputFormat::Json,
-                crate::subscription::SubscriptionOutputDriver::Tcp(
-                    crate::subscription::TcpConfiguration::new(
-                        "127.0.0.1".to_string(),
-                        5000,
-                        false,
-                        vec![],
-                        None,
-                        None,
-                    )?,
+            .set_outputs(vec![
+                crate::subscription::SubscriptionOutput::new(
+                    crate::subscription::SubscriptionOutputFormat::Json,
+                    crate::subscription::SubscriptionOutputDriver::Tcp(
+                        crate::subscription::TcpConfiguration::new(
+                            "127.0.0.1".to_string(),
+                            5000,
+                            false,
+                            vec![],
+                            None,
+                            None,
+                        )?,
+                    ),
+                    true,
                 ),
-                true,
-            )])
+                crate::subscription::SubscriptionOutput::new(
+                    crate::subscription::SubscriptionOutputFormat::Otlp,
+                    crate::subscription::SubscriptionOutputDriver::Otlp(
+                        crate::subscription::OtlpConfiguration::new(
+                            "http://127.0.0.1:4318/v1/logs".to_string(),
+                            HashMap::from([(
+                                "Authorization".to_string(),
+                                "Bearer token".to_string(),
+                            )]),
+                            10,
+                            false,
+                            vec!["/etc/openwec/ca.pem".to_string()],
+                            crate::subscription::OtlpBatching::new(1_048_576, 250, 2)?,
+                        )?,
+                    ),
+                    true,
+                ),
+            ])
             .set_revision(Some("1234".to_string()));
 
         let subscriptions = vec![subscription.clone()];

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{bail, Result};
 use async_trait::async_trait;
 use common::{
     settings::Outputs,
@@ -11,12 +11,16 @@ use crate::{
     drivers::{
         files::{OutputFiles, OutputFilesContext},
         kafka::{OutputKafka, OutputKafkaContext},
+        otlp::OutputOtlp,
         redis::OutputRedis,
         tcp::OutputTcp,
         unix::OutputUnixDatagram,
     },
     event::{EventData, EventMetadata},
-    formats::{json::JsonFormat, nxlog::NxlogFormat, raw::RawFormat, raw_json::RawJsonFormat},
+    formats::{
+        json::JsonFormat, nxlog::NxlogFormat, otlp::OtlpFormat, raw::RawFormat,
+        raw_json::RawJsonFormat,
+    },
 };
 
 pub struct OutputDriversContext {
@@ -122,6 +126,15 @@ impl Output {
             SubscriptionOutputDriver::UnixDatagram(config) => {
                 Arc::new(OutputUnixDatagram::new(config)?)
             }
+            SubscriptionOutputDriver::Otlp(config) => {
+                if *format != SubscriptionOutputFormat::Otlp {
+                    bail!(
+                        "The Otlp driver requires the Otlp format, found {:?}",
+                        format
+                    );
+                }
+                Arc::new(OutputOtlp::new(config)?)
+            }
         };
 
         Ok(Self {
@@ -177,5 +190,6 @@ pub fn get_formatter(format: &SubscriptionOutputFormat) -> Box<dyn OutputFormat>
         SubscriptionOutputFormat::Raw => Box::new(RawFormat),
         SubscriptionOutputFormat::RawJson => Box::new(RawJsonFormat),
         SubscriptionOutputFormat::Nxlog => Box::new(NxlogFormat),
+        SubscriptionOutputFormat::Otlp => Box::new(OtlpFormat),
     }
 }
