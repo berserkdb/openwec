@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use log::warn;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     event::{EventData, EventMetadata},
@@ -22,6 +22,7 @@ const ATTRIBUTE_PROVIDER_NAME: &str = "winlog.provider_name";
 const ATTRIBUTE_EVENT_ID: &str = "winlog.event_id";
 const ATTRIBUTE_RECORD_ID: &str = "winlog.record_id";
 const ATTRIBUTE_COMPUTER_NAME: &str = "winlog.computer_name";
+const ATTRIBUTE_LEVEL: &str = "winlog.level";
 
 /// An OTLP `AnyValue`. OTLP/JSON encodes 64-bit integers as strings.
 #[derive(Debug, Serialize)]
@@ -71,11 +72,12 @@ struct LogRecord<'a> {
 
 /// Maps a Windows event level to an OTLP severity number and text.
 ///
-/// Level 0 ("LogAlways") is what audit events such as those of the Security
-/// channel carry; Windows renders it as "Information".
+/// Level 0 ("LogAlways"), which audit events such as those of the Security
+/// channel carry, says nothing about severity, so it maps to none; the level
+/// itself is kept in `winlog.level`.
 fn severity(level: u8) -> Option<(u8, &'static str)> {
     match level {
-        0 | 4 => Some((9, "Information")),
+        4 => Some((9, "Information")),
         1 => Some((21, "Critical")),
         2 => Some((17, "Error")),
         3 => Some((13, "Warning")),
@@ -93,6 +95,35 @@ fn time_created_unix_nanos(system_time: &str) -> Option<String> {
     DateTime::parse_from_rfc3339(system_time)
         .ok()
         .and_then(|time| unix_nanos(time.with_timezone(&Utc)))
+}
+
+#[derive(Deserialize)]
+struct RecordAttributes {
+    #[serde(default)]
+    attributes: Vec<RecordAttribute>,
+}
+
+#[derive(Deserialize)]
+struct RecordAttribute {
+    key: String,
+    value: RecordValue,
+}
+
+#[derive(Deserialize)]
+struct RecordValue {
+    #[serde(rename = "stringValue")]
+    string_value: Option<String>,
+}
+
+/// The `Computer` a record of this format names, read back for the driver,
+/// which receives records already formatted.
+pub fn record_computer(record: &str) -> Option<String> {
+    let record: RecordAttributes = serde_json::from_str(record).ok()?;
+    record
+        .attributes
+        .into_iter()
+        .find(|attribute| attribute.key == ATTRIBUTE_COMPUTER_NAME)
+        .and_then(|attribute| attribute.value.string_value)
 }
 
 pub struct OtlpFormat;
@@ -116,9 +147,11 @@ impl OutputFormat for OtlpFormat {
                 .time_created
                 .as_deref()
                 .and_then(time_created_unix_nanos);
-            if let Some((number, text)) = system.level.and_then(severity) {
-                record.severity_number = Some(number);
-                record.severity_text = Some(text);
+            if let Some(level) = system.level {
+                if let Some((number, text)) = severity(level) {
+                    record.severity_number = Some(number);
+                    record.severity_text = Some(text);
+                }
             }
             if let Some(channel) = &system.channel {
                 record
@@ -141,6 +174,11 @@ impl OutputFormat for OtlpFormat {
             record
                 .attributes
                 .push(KeyValue::string(ATTRIBUTE_COMPUTER_NAME, &system.computer));
+            if let Some(level) = system.level {
+                record
+                    .attributes
+                    .push(KeyValue::int(ATTRIBUTE_LEVEL, level));
+            }
         }
 
         match serde_json::to_string(&record) {
@@ -165,7 +203,7 @@ mod tests {
     use serde_json::{json, Value};
     use uuid::Uuid;
 
-    use super::OtlpFormat;
+    use super::{record_computer, OtlpFormat};
     use crate::{
         event::{EventData, EventMetadata},
         output::{OutputDriversContext, OutputFormat},
@@ -215,8 +253,6 @@ mod tests {
                 json!({
                     "timeUnixNano": "1671034011064360500",
                     "observedTimeUnixNano": "1671034023331000000",
-                    "severityNumber": 9,
-                    "severityText": "Information",
                     "body": { "stringValue": EVENT_4688 },
                     "attributes": [
                         { "key": "winlog.channel", "value": { "stringValue": "Security" } },
@@ -224,6 +260,7 @@ mod tests {
                         { "key": "winlog.event_id", "value": { "intValue": "4688" } },
                         { "key": "winlog.record_id", "value": { "intValue": "114689" } },
                         { "key": "winlog.computer_name", "value": { "stringValue": "win10.windomain.local" } },
+                        { "key": "winlog.level", "value": { "intValue": "0" } },
                     ],
                 }),
             ),
@@ -240,6 +277,7 @@ mod tests {
                         { "key": "winlog.provider_name", "value": { "stringValue": "Microsoft-Windows-Time-Service" } },
                         { "key": "winlog.event_id", "value": { "intValue": "129" } },
                         { "key": "winlog.computer_name", "value": { "stringValue": "dc.windomain.local" } },
+                        { "key": "winlog.level", "value": { "intValue": "3" } },
                     ],
                 }),
             ),
@@ -255,5 +293,18 @@ mod tests {
         for (raw, expected) in cases {
             assert_eq!(format(raw), expected, "event: {}", raw);
         }
+    }
+
+    #[test]
+    fn test_record_computer() {
+        let event_data = EventData::new(Arc::new(EVENT_4688.to_string()), true);
+        let record = OtlpFormat.format(&metadata(), &event_data).unwrap();
+        assert_eq!(
+            record_computer(&record).as_deref(),
+            Some("win10.windomain.local")
+        );
+        let event_data = EventData::new(Arc::new(NOT_AN_EVENT.to_string()), true);
+        let record = OtlpFormat.format(&metadata(), &event_data).unwrap();
+        assert_eq!(record_computer(&record), None);
     }
 }

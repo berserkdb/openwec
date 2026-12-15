@@ -26,13 +26,14 @@ use tokio::{
 
 use crate::{
     event::EventMetadata,
-    formats::otlp::KeyValue,
+    formats::otlp::{record_computer, KeyValue},
     monitoring::{OUTPUT_OTLP_REJECTED_RECORDS, SUBSCRIPTION_NAME, SUBSCRIPTION_UUID},
     output::OutputDriver,
 };
 
 const SCOPE_NAME: &str = "openwec";
 
+const RESOURCE_HOST_NAME: &str = "host.name";
 const RESOURCE_CLIENT_ADDRESS: &str = "client.address";
 const RESOURCE_CLIENT: &str = "openwec.client";
 const RESOURCE_NODE: &str = "openwec.node";
@@ -52,8 +53,32 @@ struct Scope {
     version: &'static str,
 }
 
-/// One `resourceLogs` element: a client's events under its resource.
-fn resource_logs(metadata: &EventMetadata, records: &[Arc<String>]) -> Result<String> {
+/// The `resourceLogs` elements of a client's write, comma separated: one per
+/// `Computer` its events name, in the order each first appears, so that
+/// `host.name` describes every record under it. A client forwarding for other
+/// computers, such as another collector, thus yields several.
+fn client_resource_logs(metadata: &EventMetadata, records: &[Arc<String>]) -> Result<String> {
+    let mut groups: Vec<(Option<String>, Vec<Arc<String>>)> = Vec::new();
+    for record in records {
+        let computer = record_computer(record);
+        match groups.iter_mut().find(|(name, _)| *name == computer) {
+            Some((_, group)) => group.push(record.clone()),
+            None => groups.push((computer, vec![record.clone()])),
+        }
+    }
+    let mut elements = Vec::with_capacity(groups.len());
+    for (computer, group) in &groups {
+        elements.push(resource_logs(metadata, computer.as_deref(), group)?);
+    }
+    Ok(elements.join(","))
+}
+
+/// One `resourceLogs` element: events of one computer under their resource.
+fn resource_logs(
+    metadata: &EventMetadata,
+    computer: Option<&str>,
+    records: &[Arc<String>],
+) -> Result<String> {
     let client_address = metadata.addr().ip().to_string();
     let mut attributes = vec![
         KeyValue::string(RESOURCE_CLIENT_ADDRESS, &client_address),
@@ -70,6 +95,9 @@ fn resource_logs(metadata: &EventMetadata, records: &[Arc<String>]) -> Result<St
     }
     if let Some(uri) = metadata.subscription_uri() {
         attributes.push(KeyValue::string(RESOURCE_SUBSCRIPTION_URI, uri));
+    }
+    if let Some(computer) = computer {
+        attributes.push(KeyValue::string(RESOURCE_HOST_NAME, computer));
     }
     let resource = serde_json::to_string(&Resource { attributes })?;
     let scope = serde_json::to_string(&Scope {
@@ -356,7 +384,7 @@ impl OutputDriver for OutputOtlp {
         }
         let (done, answer) = oneshot::channel();
         let pending = Pending {
-            element: resource_logs(&metadata, &events)?,
+            element: client_resource_logs(&metadata, &events)?,
             records: events.len(),
             metadata,
             done,
@@ -392,7 +420,7 @@ mod tests {
     use tokio::{net::TcpListener, sync::mpsc};
     use uuid::Uuid;
 
-    use super::{resource_logs, OutputOtlp, REQUEST_OVERHEAD_BYTES};
+    use super::{client_resource_logs, OutputOtlp, REQUEST_OVERHEAD_BYTES};
     use crate::{
         event::{EventData, EventMetadata},
         formats::otlp::OtlpFormat,
@@ -594,6 +622,71 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_otlp_one_resource_per_computer() {
+        let (addr, mut received) = receiver(StatusCode::OK, "{}", Duration::ZERO).await;
+        let metadata = metadata();
+        let record = |computer: &str| {
+            let raw = EVENT.replace("win10.windomain.local", computer);
+            OtlpFormat
+                .format(&metadata, &EventData::new(Arc::new(raw), true))
+                .unwrap()
+        };
+        let records = vec![
+            record("ws2.windomain.local"),
+            record("ws1.windomain.local"),
+            record("ws2.windomain.local"),
+            OtlpFormat
+                .format(
+                    &metadata,
+                    &EventData::new(Arc::new("<Event".to_owned()), true),
+                )
+                .unwrap(),
+        ];
+        output(addr, true, 5)
+            .write(Arc::new(metadata.clone()), Arc::new(records))
+            .await
+            .unwrap();
+
+        let request = received.recv().await.unwrap();
+        let mut body = Vec::new();
+        GzDecoder::new(&request.body[..])
+            .read_to_end(&mut body)
+            .unwrap();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        let hosts: Vec<(Option<String>, usize)> = body["resourceLogs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|resource_logs| {
+                let host = resource_logs["resource"]["attributes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|attribute| attribute["key"] == "host.name")
+                    .map(|attribute| {
+                        attribute["value"]["stringValue"]
+                            .as_str()
+                            .unwrap()
+                            .to_owned()
+                    });
+                let records = resource_logs["scopeLogs"][0]["logRecords"]
+                    .as_array()
+                    .unwrap()
+                    .len();
+                (host, records)
+            })
+            .collect();
+        assert_eq!(
+            hosts,
+            vec![
+                (Some("ws2.windomain.local".to_owned()), 2),
+                (Some("ws1.windomain.local".to_owned()), 1),
+                (None, 1),
+            ]
+        );
+    }
+
+    #[tokio::test]
     async fn test_otlp_reuses_connections() {
         let (addr, mut received) = receiver(StatusCode::OK, "{}", Duration::ZERO).await;
         let output = output(addr, true, 5);
@@ -616,7 +709,7 @@ mod tests {
                 &EventData::new(Arc::new(EVENT.to_owned()), true),
             )
             .unwrap();
-        let write_bytes = resource_logs(&metadata(), &[record.clone(), record])
+        let write_bytes = client_resource_logs(&metadata(), &[record.clone(), record])
             .unwrap()
             .len();
         // Room for one write of two records, never for two writes.
@@ -691,6 +784,7 @@ mod tests {
                     { "key": "openwec.subscription.name", "value": { "stringValue": "Test" } },
                     { "key": "openwec.subscription.version", "value": { "stringValue": "188BB736-9441-5C66-188B-B73694415C66" } },
                     { "key": "openwec.node", "value": { "stringValue": "openwec-1" } },
+                    { "key": "host.name", "value": { "stringValue": "win10.windomain.local" } },
                 ]})
             );
             let scope_logs = &resource_logs["scopeLogs"][0];

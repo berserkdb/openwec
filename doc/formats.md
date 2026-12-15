@@ -290,7 +290,7 @@ openwec_data := {
 
 ## Otlp format
 
-This format is used with the `Otlp` output driver (see [Outputs](outputs.md)). Each event becomes one OpenTelemetry log record, encoded as OTLP/JSON. The driver groups the records of a batch into one export request.
+This format is used with the `Otlp` output driver (see [Outputs](outputs.md)). Each event becomes one OpenTelemetry log record, encoded as OTLP/JSON. The driver gathers the records into export requests.
 
 The raw event XML is kept as the record's body, so nothing is lost. A few `System` fields are lifted into the record so that receivers can filter and route events without parsing the XML:
 
@@ -298,22 +298,24 @@ The raw event XML is kept as the record's body, so nothing is lost. A few `Syste
 |---|---|
 | `timeUnixNano` | `System/TimeCreated/@SystemTime` |
 | `observedTimeUnixNano` | time the event was received by OpenWEC |
-| `severityNumber`, `severityText` | `System/Level`: 1 Critical (21), 2 Error (17), 3 Warning (13), 0 and 4 Information (9), 5 Verbose (5) |
+| `severityNumber`, `severityText` | `System/Level`: 1 Critical (21), 2 Error (17), 3 Warning (13), 4 Information (9), 5 Verbose (5); none for other levels |
 | `body` | the raw event XML (string) |
 | attribute `winlog.channel` | `System/Channel` |
 | attribute `winlog.provider_name` | `System/Provider/@Name` |
 | attribute `winlog.event_id` | `System/EventID` (integer) |
 | attribute `winlog.record_id` | `System/EventRecordID` (integer) |
 | attribute `winlog.computer_name` | `System/Computer` |
+| attribute `winlog.level` | `System/Level` (integer) |
 
-Level 0 ("LogAlways"), which audit events such as those of the Security channel carry, is mapped to Information, as Windows renders it.
+Level 0 ("LogAlways"), which audit events such as those of the Security channel carry, says nothing about severity: its records have no severity, and `winlog.level` keeps the level.
 
 If an event cannot be parsed, its record carries only the raw content as body and the time it was received.
 
-The resource of each export request describes the client and the subscription:
+Each client's records are grouped by the computer they name, one resource per computer, which describes the computer, the client and the subscription:
 
 | Resource attribute | Value |
 |---|---|
+| `host.name` | `System/Computer` (absent for records whose event could not be parsed) |
 | `client.address` | IP address of the Windows client |
 | `openwec.client` | principal of the Windows client |
 | `openwec.node` | OpenWEC node that received the events (only if `server.node_name` is set) |
